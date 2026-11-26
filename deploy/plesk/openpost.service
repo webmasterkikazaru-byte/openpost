@@ -1,0 +1,26 @@
+[Unit]
+Description=OpenPost social publishing
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=openpost
+Group=openpost
+WorkingDirectory=/opt/openpost
+EnvironmentFile=/etc/openpost/openpost.env
+ExecStart=/opt/openpost/openpost all
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+StateDirectory=openpost
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/openpost
+
+[Install]
+WantedBy=multi-user.target

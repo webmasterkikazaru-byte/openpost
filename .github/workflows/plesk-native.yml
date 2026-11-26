@@ -1,0 +1,97 @@
+name: Build OpenPost for Plesk (no Docker)
+
+on:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: VPS CPU architecture (uname -m; x86_64 is amd64, aarch64 is arm64)
+        type: choice
+        options:
+          - amd64
+          - arm64
+        default: amd64
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          go: "true"
+          node: "true"
+          install: "false"
+      - name: Build customized app with embedded frontend
+        env:
+          TARGET_ARCH: ${{ inputs.architecture }}
+          POSTHOG_SOURCEMAPS_ENABLED: "0"
+        run: node deploy/plesk/build.mjs linux "$TARGET_ARCH"
+      - name: Check deployment workflows and version metadata
+        run: |
+          bun run check -- workflows
+          bun run check -- release-version
+      - name: Start the native app against PostgreSQL
+        if: inputs.architecture == 'amd64'
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql
+          database_password="$(openssl rand -hex 24)"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE USER openpost_smoke WITH PASSWORD '${database_password}';" >/dev/null
+          sudo -u postgres createdb --owner=openpost_smoke openpost_smoke
+          export OPENPOST_EDITION=selfhost
+          export OPENPOST_PORT=18080
+          export OPENPOST_APP_URL=http://localhost:18080
+          export OPENPOST_PUBLIC_URL=http://localhost:18080
+          export OPENPOST_DATABASE_DRIVER=postgres
+          export OPENPOST_DATABASE_URL="postgres://openpost_smoke:${database_password}@127.0.0.1:5432/openpost_smoke?sslmode=disable"
+          export OPENPOST_JWT_SECRET="$(openssl rand -hex 32)"
+          export OPENPOST_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          export OPENPOST_MEDIA_PATH="$RUNNER_TEMP/openpost-media"
+          export OPENPOST_DIAGNOSTICS_STATE_FILE="$RUNNER_TEMP/openpost-diagnostics-id"
+          tmp/plesk/openpost-server-linux-amd64 all > "$RUNNER_TEMP/openpost-smoke.log" 2>&1 &
+          app_pid=$!
+          trap 'kill "$app_pid" 2>/dev/null || true' EXIT
+          ready=false
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://localhost:18080/api/v1/ready > "$RUNNER_TEMP/openpost-ready.json"; then
+              ready=true
+              break
+            fi
+            if ! kill -0 "$app_pid" 2>/dev/null; then
+              cat "$RUNNER_TEMP/openpost-smoke.log"
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ "$ready" != true ]; then
+            cat "$RUNNER_TEMP/openpost-smoke.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/openpost-ready.json"
+          curl --fail --silent http://localhost:18080/api/v1/version > "$RUNNER_TEMP/openpost-version.json"
+          jq -e --arg revision "$GITHUB_SHA" '.revision == $revision' "$RUNNER_TEMP/openpost-version.json"
+      - name: Package binary and deployment configuration
+        env:
+          TARGET_ARCH: ${{ inputs.architecture }}
+        run: |
+          set -euo pipefail
+          mkdir -p tmp/plesk/package
+          install -m 0755 "tmp/plesk/openpost-server-linux-${TARGET_ARCH}" tmp/plesk/package/openpost
+          cp deploy/plesk/openpost.service deploy/plesk/nginx.conf deploy/plesk/README.md tmp/plesk/package/
+          cp deploy/plesk/.env.example tmp/plesk/package/openpost.env.example
+          cp LICENSE tmp/plesk/package/
+          tar -czf "tmp/plesk/openpost-plesk-linux-${TARGET_ARCH}.tar.gz" -C tmp/plesk/package .
+          cd tmp/plesk
+          sha256sum "openpost-plesk-linux-${TARGET_ARCH}.tar.gz" > "openpost-plesk-linux-${TARGET_ARCH}.tar.gz.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openpost-plesk-${{ inputs.architecture }}-${{ github.sha }}
+          path: |
+            tmp/plesk/openpost-plesk-linux-*.tar.gz
+            tmp/plesk/openpost-plesk-linux-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
