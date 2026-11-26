@@ -48,15 +48,16 @@ jobs:
           export OPENPOST_PUBLIC_URL=http://localhost:18080
           export OPENPOST_DATABASE_DRIVER=postgres
           export OPENPOST_DATABASE_URL="postgres://openpost_smoke:${database_password}@127.0.0.1:5432/openpost_smoke?sslmode=disable"
-          export OPENPOST_JWT_SECRET="$(openssl rand -hex 32)"
-          export OPENPOST_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          OPENPOST_JWT_SECRET="$(openssl rand -hex 32)"
+          OPENPOST_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          export OPENPOST_JWT_SECRET OPENPOST_ENCRYPTION_KEY
           export OPENPOST_MEDIA_PATH="$RUNNER_TEMP/openpost-media"
           export OPENPOST_DIAGNOSTICS_STATE_FILE="$RUNNER_TEMP/openpost-diagnostics-id"
           tmp/plesk/openpost-server-linux-amd64 all > "$RUNNER_TEMP/openpost-smoke.log" 2>&1 &
           app_pid=$!
           trap 'kill "$app_pid" 2>/dev/null || true' EXIT
           ready=false
-          for attempt in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if curl --fail --silent http://localhost:18080/api/v1/ready > "$RUNNER_TEMP/openpost-ready.json"; then
               ready=true
               break
